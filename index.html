@@ -478,6 +478,7 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
       <button data-kt="resumen" class="active">📊 Resumen</button>
       <button data-kt="financiero">💰 Financiero</button>
       <button data-kt="clientes">👥 Clientes</button>
+      <button data-kt="productos">🪦 Productos</button>
     </div>
     <div class="kpis" id="kpis"></div>
 
@@ -531,7 +532,9 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
           <thead><tr>
             <th>Asesor</th><th>Parque / Zona</th><th>Período</th><th>Estado</th><th>Meta (UF)</th><th>Ingresado (UF)</th><th>Caídas / Anul.</th><th>Cursado Neto (UF)</th>
             <th>% Cumpl. Real</th><th>Forecast (auto)</th><th>% Cumpl. Proy.</th><th>Cursado / Aprob. (UF)</th><th>Pend. Curse / Rech.</th>
-            <th>Entrevistas</th><th>Contratos Ing.</th><th>% Cierre</th><th>Referidos/Nuevos</th><th class="no-print">Acciones</th>
+            <th>Entrevistas</th><th>Contratos Ing.</th><th>% Cierre</th><th>Referidos/Nuevos</th>
+            <th>NI cto/UF</th><th>NF cto/UF</th><th>Fun. cto/UF</th><th>Cre. cto/UF</th>
+            <th class="no-print">Acciones</th>
           </tr></thead>
           <tbody id="tblBody"></tbody>
         </table>
@@ -990,11 +993,22 @@ async function syncFromSheet(showToast){
       const remoteId = String(r.recordId||'').trim();
       let id = remoteId ? 'sheet_'+remoteId : ('legacy_'+normalize(r.vendedor)+'_'+r.fecha);
       seenSheetIds.add(id);
+      const obsStr = String(r.observaciones||'');
+      let prodMix = extractProdMixFromObs(obsStr);
+      if(r.prodSepNiC!=null || r.prodSepNiU!=null || r.prodFunC!=null || r.prodCreC!=null){
+        prodMix = {
+          sepNiC: parseCLNumber(r.prodSepNiC), sepNiU: parseCLNumber(r.prodSepNiU),
+          sepNfC: parseCLNumber(r.prodSepNfC), sepNfU: parseCLNumber(r.prodSepNfU),
+          funC: parseCLNumber(r.prodFunC), funU: parseCLNumber(r.prodFunU),
+          creC: parseCLNumber(r.prodCreC), creU: parseCLNumber(r.prodCreU)
+        };
+      }
       const rec = { id, sheetRecordId:remoteId||'', source:'sheet', vendorId:v.id, date:r.fecha,
         clientesVisitados:parseCLNumber(r.visitados), ventaTotalSinIva:parseCLNumber(r.ventaTotal),
         clientesNuevos:parseCLNumber(r.clientesNuevos), clientesConCompra:parseCLNumber(r.clientesCompra),
         facturadoSinIva:parseCLNumber(r.facturado), facturadoInformado:r.facturadoInformado!==false,
-        devoluciones:parseCLNumber(r.devolucion), observaciones:String(r.observaciones||''), ufMix:extractUfMixFromObs(r.observaciones||'').mix };
+        devoluciones:parseCLNumber(r.devolucion), observaciones:obsStr,
+        ufMix:extractUfMixFromObs(obsStr).mix, prodMix };
       let idx = dailyRecords.findIndex(x=>x.id===id || (remoteId && x.sheetRecordId===remoteId));
       if(idx<0 && !remoteId){ idx=dailyRecords.findIndex(x=>x.source!=='sheet' && x.vendorId===v.id && x.date===r.fecha); if(idx>=0){ dailyRecords[idx].id=id; dailyRecords[idx].source='sheet'; } }
       if(idx>=0) dailyRecords[idx]={...dailyRecords[idx],...rec}; else dailyRecords.push(rec);
@@ -1132,10 +1146,17 @@ function populateSelects(rows){
 
 function aggregateRows(){
   const map={}; const key=(a,b)=>a+'|'+b;
-  const blank=(vid,p)=>({vendorId:vid,period:p,visit:0,venta:0,nuevos:0,compra:0,factura:0,devol:0});
+  const blank=(vid,p)=>({vendorId:vid,period:p,visit:0,venta:0,nuevos:0,compra:0,factura:0,devol:0,
+    sepNiC:0,sepNiU:0,sepNfC:0,sepNfU:0,funC:0,funU:0,creC:0,creU:0});
   dailyRecords.forEach(r=>{ const p=r.date?r.date.slice(0,7):''; const k=key(r.vendorId,p); const a=map[k]||(map[k]=blank(r.vendorId,p));
     a.visit+=r.clientesVisitados||0; a.venta+=r.ventaTotalSinIva||0; a.nuevos+=r.clientesNuevos||0; a.compra+=r.clientesConCompra||0;
-    a.factura+=r.facturadoSinIva||0; a.devol+=r.devoluciones||0; });
+    a.factura+=r.facturadoSinIva||0; a.devol+=r.devoluciones||0;
+    const pm = recordProdMix(r);
+    a.sepNiC+=pm.sepNiC||0; a.sepNiU+=pm.sepNiU||0;
+    a.sepNfC+=pm.sepNfC||0; a.sepNfU+=pm.sepNfU||0;
+    a.funC+=pm.funC||0; a.funU+=pm.funU||0;
+    a.creC+=pm.creC||0; a.creU+=pm.creU||0;
+  });
   metas.forEach(m=>{ const k=key(m.vendorId,m.period); if(!map[k]) map[k]=blank(m.vendorId,m.period); });
   return Object.values(map).map(row=>{
     const v=vendors.find(x=>x.id===row.vendorId);
@@ -1152,6 +1173,8 @@ function aggregateRows(){
     const ventaDiariaNecesaria = (metaVenta>0 && total>0) ? metaVenta/total : 0;
     return { vendorId:row.vendorId, vendorName:v?v.name:'—', zone:v?v.zone:'—', period:row.period, meta:metaVenta, venta:row.venta, devol:row.devol, ventaNeta,
       cumplReal, forecast, cumplProy, factura:row.factura, quiebre:Math.max(row.venta-row.factura,0), visit:row.visit, compra:row.compra, efect, nuevos:row.nuevos,
+      sepNiC:row.sepNiC, sepNiU:row.sepNiU, sepNfC:row.sepNfC, sepNfU:row.sepNfU,
+      funC:row.funC, funU:row.funU, creC:row.creC, creU:row.creU,
       diasTotales:total, ventaDiariaNecesaria, status: inf ? statusOf(cumplReal,row.nuevos,total>0?(elapsed/total*100):100) : {level:'upcoming',label:'Sin curse cargado',desc:'Aún no hay contratos cursados cargados; no se evalúa para evitar falsos críticos.',icon:'⚪'}, facturadoInformado:inf };
   });
 }
@@ -1202,6 +1225,33 @@ function recordUfMix(r){
   if(r && r.ufMix) return r.ufMix;
   return extractUfMixFromObs(r ? r.observaciones : '').mix;
 }
+function emptyProdMix(){
+  return {sepNiC:0,sepNiU:0,sepNfC:0,sepNfU:0,funC:0,funU:0,creC:0,creU:0};
+}
+function extractProdMixFromObs(obs){
+  const base = emptyProdMix();
+  const m = String(obs||'').match(/\[PROD_MIX:([^\]]+)\]/);
+  if(!m) return base;
+  m[1].split(',').forEach(part=>{
+    const kv = part.split('=');
+    if(kv.length!==2) return;
+    const k = String(kv[0]||'').trim().toUpperCase();
+    const n = Number(kv[1])||0;
+    if(k==='SEP_NI_C') base.sepNiC=n;
+    else if(k==='SEP_NI_U') base.sepNiU=n;
+    else if(k==='SEP_NF_C') base.sepNfC=n;
+    else if(k==='SEP_NF_U') base.sepNfU=n;
+    else if(k==='FUN_C') base.funC=n;
+    else if(k==='FUN_U') base.funU=n;
+    else if(k==='CRE_C') base.creC=n;
+    else if(k==='CRE_U') base.creU=n;
+  });
+  return base;
+}
+function recordProdMix(r){
+  if(r && r.prodMix) return r.prodMix;
+  return extractProdMixFromObs(r ? r.observaciones : '');
+}
 function setupUfRecordAutoCalc(){
   const recalcVentas = ()=>{
     const v80 = +$('rV80').value||0, v130 = +$('rV130').value||0, v200 = +$('rV200').value||0, vOU = +$('rVOtrosUf').value||0;
@@ -1241,8 +1291,11 @@ function kpiBar(lbl,val,sub,pct){
 }
 function pillsHTML(c){ return `<span class="status-pill excellent">🟢 Exc. ${c.excellent}</span> <span class="status-pill green">🟢 Meta ${c.green}</span> <span class="status-pill yellow">🟡 ${c.yellow}</span> <span class="status-pill red">🚨 ${c.red}</span> <span class="status-pill upcoming">⚪ Por iniciar ${c.upcoming||0}</span>`; }
 function totalsOf(rows){
-  const t={meta:0,venta:0,devol:0,neta:0,forecast:0,quiebre:0,factura:0,visit:0,compra:0,nuevos:0};
-  rows.forEach(r=>{ t.meta+=r.meta; t.venta+=r.venta; t.devol+=r.devol; t.neta+=r.ventaNeta; t.forecast+=r.forecast; t.quiebre+=r.quiebre; t.factura+=r.factura; t.visit+=r.visit; t.compra+=r.compra; t.nuevos+=r.nuevos; });
+  const t={meta:0,venta:0,devol:0,neta:0,forecast:0,quiebre:0,factura:0,visit:0,compra:0,nuevos:0,
+    sepNiC:0,sepNiU:0,sepNfC:0,sepNfU:0,funC:0,funU:0,creC:0,creU:0};
+  rows.forEach(r=>{ t.meta+=r.meta; t.venta+=r.venta; t.devol+=r.devol; t.neta+=r.ventaNeta; t.forecast+=r.forecast; t.quiebre+=r.quiebre; t.factura+=r.factura; t.visit+=r.visit; t.compra+=r.compra; t.nuevos+=r.nuevos;
+    t.sepNiC+=r.sepNiC||0; t.sepNiU+=r.sepNiU||0; t.sepNfC+=r.sepNfC||0; t.sepNfU+=r.sepNfU||0;
+    t.funC+=r.funC||0; t.funU+=r.funU||0; t.creC+=r.creC||0; t.creU+=r.creU||0; });
   t.cumplReal=t.meta>0?t.neta/t.meta*100:0; t.cumplProy=t.meta>0?t.forecast/t.meta*100:0; t.efect=t.visit>0?t.compra/t.visit*100:0;
   return t;
 }
@@ -1266,7 +1319,13 @@ function render(){
       kpi('Cursado Neto Efectivo (UF)',fmtM(t.neta),'Cursado − Caídas/Anulaciones'),
     clientes:
       kpi('Entrevistas / Cotizaciones',t.visit) + kpi('Contratos Ingresados (N°)',t.compra) +
-      kpi('% Tasa de Cierre',fmtP(t.efect)) + kpi('Referidos / Prospectos Nuevos',t.nuevos)
+      kpi('% Tasa de Cierre',fmtP(t.efect)) + kpi('Referidos / Prospectos Nuevos',t.nuevos),
+    productos:
+      kpi('🪦 Sepulturas NI', (t.sepNiC||0)+' cto', fmtM(t.sepNiU||0)+' UF') +
+      kpi('🪦 Sepulturas NF', (t.sepNfC||0)+' cto', fmtM(t.sepNfU||0)+' UF') +
+      kpi('🕯️ Funerarios', (t.funC||0)+' cto', fmtM(t.funU||0)+' UF') +
+      kpi('⚱️ Cremación', (t.creC||0)+' cto', fmtM(t.creU||0)+' UF') +
+      kpi('Σ Productos (UF)', fmtM((t.sepNiU||0)+(t.sepNfU||0)+(t.funU||0)+(t.creU||0)), 'Suma del desglose informado')
   };
   renderKpis();
 
@@ -1292,6 +1351,10 @@ function render(){
       <td class="num"><div class="progress-row" style="min-width:90px"><span>${r.meta>0?fmtP(r.cumplReal):'—'}</span><div class="progress"><div class="progress-fill" style="width:${Math.max(0,Math.min(r.cumplReal,100))}%;background:${r.cumplReal>=100?'var(--green)':(r.cumplReal>=70?'var(--accent)':(r.cumplReal>=40?'var(--yellow)':'var(--red)'))}"></div></div></div></td><td class="num">${fmtM(r.forecast)}</td><td class="num">${r.meta>0?fmtP(r.cumplProy):'—'}</td>
       <td class="num" title="${r.facturadoInformado?'Facturación informada':'Sin dato de facturación en el período'}">${r.facturadoInformado?fmtM(r.factura):'— Sin dato'}</td><td class="num">${fmtM(r.quiebre)}</td>
       <td class="num">${r.visit}</td><td class="num">${r.compra}</td><td class="num">${fmtP(r.efect)}</td><td class="num">${r.nuevos}</td>
+      <td class="num">${r.sepNiC||0}<br><span style="font-size:11px;color:var(--text-dim)">${fmtM(r.sepNiU||0)}</span></td>
+      <td class="num">${r.sepNfC||0}<br><span style="font-size:11px;color:var(--text-dim)">${fmtM(r.sepNfU||0)}</span></td>
+      <td class="num">${r.funC||0}<br><span style="font-size:11px;color:var(--text-dim)">${fmtM(r.funU||0)}</span></td>
+      <td class="num">${r.creC||0}<br><span style="font-size:11px;color:var(--text-dim)">${fmtM(r.creU||0)}</span></td>
       <td class="no-print"><div class="row-actions"><button data-editv="${r.vendorId}" title="Editar vendedor">👤</button><button data-editm="${r.vendorId}|${r.period}" title="Editar meta">🎯</button></div></td></tr>`).join('');
     tb.querySelectorAll('[data-editv]').forEach(b=>b.onclick=()=>openVendorEdit(b.dataset.editv));
     tb.querySelectorAll('[data-editm]').forEach(b=>b.onclick=()=>{ const [vid,p]=b.dataset.editm.split('|'); openMetaEdit(vid,p); });

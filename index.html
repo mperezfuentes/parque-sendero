@@ -802,6 +802,7 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
 <div class="modal-bg" id="mSheet"><div class="modal">
   <h2>Conectar Google Sheet</h2>
   <p class="help">Pega aquí el link de tu Apps Script publicado (el que termina en <code>/exec</code>). El dashboard leerá REGISTRO_RUTA y Metas_Vendedores, y escribirá ahí lo que agregues desde "+ Registro diario" y "🎯 Metas".<br>🔐 <b>Clave de acceso:</b> en el editor de Apps Script ejecuta una vez la función <code>configurarSeguridadNexus()</code>, copia la clave que devuelve y pégala aquí. El servidor rechaza solicitudes sin clave válida.</p>
+  <div class="help" style="margin-bottom:10px">Los <b>nombres de asesores</b> salen de la hoja <code>asesor</code> (Estado = Activo). Claves de cotizador en columna <code>Clave_Acceso</code>. PIN supervisor en hoja <code>Config_Cotizador</code> → <code>clave_master</code>.</div>
   <div class="field"><label>URL de la aplicación web (Apps Script)</label><input id="sheetUrl" placeholder="https://script.google.com/macros/s/AAA.../exec"></div>
   <div class="field"><label>Clave de acceso (NEXUS_TOKEN)</label><input id="sheetToken" type="password" autocomplete="off" placeholder="Se genera con configurarSeguridadNexus()"></div>
   <div class="help" id="sheetLastSync"></div>
@@ -982,8 +983,20 @@ async function syncFromSheet(showToast){
     if(!res.ok) throw new Error('HTTP '+res.status);
     const data = await res.json();
     if(!data || data.ok!==true || !Array.isArray(data.records)) throw new Error(data.error||'Respuesta inválida');
-    if(Array.isArray(data.advisors)){
-      data.advisors.forEach(a=>{ if(a && a.name) upsertVendorByName(a.name, a.zone); });
+    if(Array.isArray(data.advisors) && data.advisors.length){
+      // Fuente de verdad: hoja asesor (solo activos que envía el GS)
+      const fromSheet = [];
+      data.advisors.forEach(a=>{
+        if(!a || !a.name) return;
+        const v = upsertVendorByName(a.name, a.zone || 'Parque del Sendero');
+        if(v) fromSheet.push(v.id);
+      });
+      // Si hay lista de Sheet, los vendedores locales que no están en Sheet se mantienen
+      // solo si tienen registros; los de solo-local sin datos se pueden dejar.
+      // Prioridad de nombres: siempre los de la planilla.
+      if(fromSheet.length){
+        try{ save(LS.v, vendors); }catch(e){}
+      }
     }
     const seenSheetIds = new Set();
     (data.records||[]).forEach(r=>{

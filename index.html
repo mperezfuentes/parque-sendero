@@ -470,6 +470,7 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
     <button type="button" data-dmt="uf" class="active">📐 Meta en UF</button>
     <button type="button" data-dmt="contratos">📋 Meta en Contratos</button>
     <button type="button" data-dmt="mm">💵 Meta en Millones $</button>
+    <button type="button" data-dmt="cotizador" style="border-color:var(--green);color:var(--green)">🌿 Cotizador</button>
   </div>
 
   <!-- ===== PANEL UF (original) ===== -->
@@ -697,6 +698,69 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
       </div>
     </div>
   </div><!-- /dmtPanelMM -->
+
+  <!-- ===== PANEL COTIZADOR ===== -->
+  <div id="dmtPanelCotizador" style="display:none">
+
+    <!-- KPIs rápidos cotizador -->
+    <div class="kpis" id="kpisCot" style="margin-bottom:16px"></div>
+
+    <!-- Filtros propios -->
+    <div class="filters no-print" style="margin-top:0;margin-bottom:14px">
+      <select id="cotFiltroAsesor"><option value="">Todos los asesores</option></select>
+      <select id="cotFiltroEstado">
+        <option value="">Todos</option>
+        <option value="cotizacion">Solo cotizaciones</option>
+        <option value="contrato">Solo contratos</option>
+      </select>
+      <select id="cotFiltroPestana">
+        <option value="">Todos los productos</option>
+        <option value="Sepulturas">Sepulturas</option>
+        <option value="Funerarios">Funerarios</option>
+        <option value="Cremación">Cremación</option>
+        <option value="Comparativa">Comparativa</option>
+      </select>
+      <button class="btn ghost" id="cotBtnRefresh" type="button">🔄 Actualizar</button>
+    </div>
+
+    <!-- Tabla principal cotizaciones/contratos -->
+    <div class="table-card" style="margin-bottom:14px">
+      <div class="table-head" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <h3>🌿 Cotizaciones y Contratos — Cotizador Integral</h3>
+        <span class="help" id="cotTblCount" style="margin:0"></span>
+      </div>
+      <div class="tbl-scroll">
+        <table id="tblCot" style="min-width:900px">
+          <thead>
+            <tr>
+              <th>Estado</th>
+              <th>Folio</th>
+              <th>Fecha / Hora</th>
+              <th>Asesor</th>
+              <th>Cliente / Familia</th>
+              <th>Producto</th>
+              <th>Modalidad</th>
+              <th class="num">Total UF</th>
+              <th class="num">Total CLP</th>
+              <th>Cuotas</th>
+              <th>Fecha Contrato</th>
+            </tr>
+          </thead>
+          <tbody id="tblCotBody">
+            <tr><td colspan="11" style="text-align:center;color:var(--text-dim);padding:28px">Cargando…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Resumen por asesor -->
+    <div class="card" style="margin-bottom:14px">
+      <h3 style="margin-bottom:12px">📊 Resumen por Asesor</h3>
+      <div id="cotResumenAsesores" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px"></div>
+    </div>
+
+  </div><!-- /dmtPanelCotizador -->
+
 </div>
 
 <div class="modal-bg" id="mVendor"><div class="modal">
@@ -1701,11 +1765,13 @@ let activeDashMetaType = 'uf';
 function switchDashMetaTab(dmt){
   activeDashMetaType = dmt;
   document.querySelectorAll('#dashMetaTabs button').forEach(b=>b.classList.toggle('active', b.dataset.dmt===dmt));
-  $('dmtPanelUf').style.display = dmt==='uf'?'':'none';
-  $('dmtPanelContratos').style.display = dmt==='contratos'?'':'none';
-  $('dmtPanelMM').style.display = dmt==='mm'?'':'none';
-  if(dmt==='contratos') renderContratosPanel();
-  if(dmt==='mm') renderMMPanel();
+  $('dmtPanelUf').style.display         = dmt==='uf'         ? '' : 'none';
+  $('dmtPanelContratos').style.display  = dmt==='contratos'  ? '' : 'none';
+  $('dmtPanelMM').style.display         = dmt==='mm'         ? '' : 'none';
+  $('dmtPanelCotizador').style.display  = dmt==='cotizador'  ? '' : 'none';
+  if(dmt==='contratos')  renderContratosPanel();
+  if(dmt==='mm')         renderMMPanel();
+  if(dmt==='cotizador')  cargarPanelCotizador();
 }
 document.querySelectorAll('#dashMetaTabs button').forEach(b=>b.addEventListener('click',()=>switchDashMetaTab(b.dataset.dmt)));
 
@@ -2328,6 +2394,200 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
   document.querySelectorAll('.nxs-link').forEach(b=>b.classList.toggle('active',b.dataset.nxs===key));closeMobile();
  };
  nav.querySelectorAll('[data-nxs]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.nxs)));
+})();
+</script>
+
+<script id="nx-cotizador-panel">
+// ═══════════════════════════════════════════════════════════
+// PANEL COTIZADOR — lee Cotizaciones_Respaldo desde el GAS
+// ═══════════════════════════════════════════════════════════
+(function(){
+  'use strict';
+
+  let _cotizaciones = [];    // cache local
+  let _cargando     = false;
+
+  const fUf  = v => Number(v||0).toFixed(2) + ' UF';
+  const fClp = v => '$' + Math.round(Number(v||0)).toLocaleString('es-CL');
+
+  // ── Cargar cotizaciones desde el GAS ──
+  async function fetchCotizaciones() {
+    if(typeof sheetUrl === 'undefined' || !sheetUrl) return [];
+    try {
+      const url = sheetUrl
+        + '?action=listCotizaciones'
+        + '&token=' + encodeURIComponent(typeof sheetToken !== 'undefined' ? sheetToken : '')
+        + '&limit=200';
+      const ctrl = new AbortController();
+      setTimeout(() => ctrl.abort(), 20000);
+      const r = await fetch(url, { method:'GET', mode:'cors', redirect:'follow', signal: ctrl.signal });
+      const t = await r.text();
+      let d;
+      try { const m = t.match(/\{[\s\S]*"ok"[\s\S]*\}/); d = m ? JSON.parse(m[0]) : JSON.parse(t); }
+      catch(e) { d = { ok: false }; }
+      return (d.ok && Array.isArray(d.cotizaciones)) ? d.cotizaciones : [];
+    } catch(e) {
+      return [];
+    }
+  }
+
+  // ── Renderizar KPIs ──
+  function renderKpisCot(lista) {
+    const total      = lista.length;
+    const contratos  = lista.filter(c => c.estado === 'contrato').length;
+    const cotSimples = total - contratos;
+    const ufTotal    = lista.reduce((s,c) => s + (Number(c.totalUf)||0), 0);
+    const ufContratos= lista.filter(c => c.estado === 'contrato').reduce((s,c) => s + (Number(c.totalUf)||0), 0);
+    const conversion = total > 0 ? Math.round(contratos / total * 100) : 0;
+
+    const hoy = new Date().toLocaleDateString('es-CL');
+    const hoyStr = new Date().toISOString().slice(0,10).split('-').reverse().join('-');
+    const cotHoy = lista.filter(c => {
+      const f = String(c.fechaHora || '');
+      return f.startsWith(hoyStr) || f.includes(hoy);
+    }).length;
+
+    function kpi(lbl, val, sub, accent) {
+      return `<div class="kpi" style="border-top:3px solid ${accent}">
+        <div class="lbl">${lbl}</div>
+        <div class="val" style="color:${accent}">${val}</div>
+        ${sub ? `<div class="sub">${sub}</div>` : ''}
+      </div>`;
+    }
+
+    document.getElementById('kpisCot').innerHTML =
+      kpi('Total Cotizaciones', total, cotHoy + ' hoy', 'var(--accent)') +
+      kpi('Cotizaciones Simples', cotSimples, fUf(ufTotal) + ' cotizados', 'var(--text-dim)') +
+      kpi('Contratos Efectivos', contratos, fUf(ufContratos) + ' cerrados', 'var(--green)') +
+      kpi('Conversión', conversion + '%', 'cot → contrato', conversion >= 50 ? 'var(--green)' : conversion >= 25 ? 'var(--yellow)' : 'var(--red)');
+  }
+
+  // ── Renderizar tabla ──
+  function renderTablaCot(lista) {
+    const tbody = document.getElementById('tblCotBody');
+    document.getElementById('cotTblCount').textContent = lista.length + ' registros';
+
+    if(!lista.length) {
+      tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--text-dim);padding:28px">Sin cotizaciones en el rango seleccionado.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = lista.map(c => {
+      const esContrato = c.estado === 'contrato';
+      const estadoBadge = esContrato
+        ? `<span class="status-pill green">✅ Contrato</span>`
+        : `<span class="status-pill" style="background:var(--surface-2);color:var(--text-dim)">📋 Cotización</span>`;
+      const folioCell = esContrato
+        ? `<strong style="color:var(--green)">${c.folio || '—'}</strong>`
+        : `<span style="color:var(--text-dim)">—</span>`;
+      const bgRow = esContrato ? 'background:color-mix(in srgb,var(--green-bg) 60%,var(--surface))' : '';
+
+      return `<tr style="${bgRow}">
+        <td>${estadoBadge}</td>
+        <td>${folioCell}</td>
+        <td style="font-size:11px">${c.fechaHora || '—'}</td>
+        <td><strong>${c.asesor || '—'}</strong></td>
+        <td>${c.cliente || '—'}</td>
+        <td>${c.producto || c.pestaña || '—'}</td>
+        <td style="font-size:11px;color:var(--text-dim)">${c.modalidad || '—'}</td>
+        <td class="num"><strong>${fUf(c.totalUf)}</strong></td>
+        <td class="num" style="font-size:11px">${fClp(c.totalClp)}</td>
+        <td style="font-size:11px">${c.cuotas || '—'}</td>
+        <td style="font-size:11px;color:var(--text-dim)">${c.fechaContrato || '—'}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  // ── Renderizar resumen por asesor ──
+  function renderResumenAsesores(lista) {
+    const porAsesor = {};
+    lista.forEach(c => {
+      const a = c.asesor || '—';
+      if(!porAsesor[a]) porAsesor[a] = { total:0, contratos:0, uf:0, ufCto:0 };
+      porAsesor[a].total++;
+      porAsesor[a].uf += Number(c.totalUf)||0;
+      if(c.estado === 'contrato') {
+        porAsesor[a].contratos++;
+        porAsesor[a].ufCto += Number(c.totalUf)||0;
+      }
+    });
+
+    const html = Object.entries(porAsesor)
+      .sort((a,b) => b[1].contratos - a[1].contratos)
+      .map(([nombre, d]) => {
+        const pct = d.total > 0 ? Math.round(d.contratos / d.total * 100) : 0;
+        const color = pct >= 50 ? 'var(--green)' : pct >= 25 ? 'var(--yellow)' : 'var(--red)';
+        return `<div class="kpi" style="border-top:3px solid ${color}">
+          <div class="lbl">👤 ${nombre}</div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-top:4px">
+            <div>
+              <div style="font-size:11px;color:var(--text-dim)">Cotizaciones: <strong style="color:var(--text)">${d.total}</strong></div>
+              <div style="font-size:11px;color:var(--text-dim)">Contratos: <strong style="color:var(--green)">${d.contratos}</strong></div>
+              <div style="font-size:11px;color:var(--text-dim)">${fUf(d.ufCto)} cerrados</div>
+            </div>
+            <div style="font-size:22px;font-weight:800;color:${color}">${pct}%</div>
+          </div>
+          <div class="progress" style="margin-top:8px"><div class="progress-fill" style="width:${pct}%;background:${color}"></div></div>
+        </div>`;
+      }).join('');
+
+    document.getElementById('cotResumenAsesores').innerHTML = html ||
+      '<div style="color:var(--text-dim);font-size:13px">Sin datos.</div>';
+  }
+
+  // ── Filtrar y renderizar todo ──
+  function renderPanelCotizador() {
+    const filtroAsesor  = document.getElementById('cotFiltroAsesor')?.value  || '';
+    const filtroEstado  = document.getElementById('cotFiltroEstado')?.value  || '';
+    const filtroPestana = document.getElementById('cotFiltroPestana')?.value || '';
+
+    let lista = _cotizaciones.slice();
+    if(filtroAsesor)  lista = lista.filter(c => c.asesor  === filtroAsesor);
+    if(filtroEstado)  lista = lista.filter(c => c.estado  === filtroEstado);
+    if(filtroPestana) lista = lista.filter(c => (c.pestaña||c['pestaña']||'') === filtroPestana);
+
+    renderKpisCot(lista);
+    renderTablaCot(lista);
+    renderResumenAsesores(lista);
+  }
+
+  // ── Poblar selector de asesores ──
+  function poblarFiltroAsesor() {
+    const sel     = document.getElementById('cotFiltroAsesor');
+    const valActual = sel?.value || '';
+    const asesores  = [...new Set(_cotizaciones.map(c => c.asesor).filter(Boolean))].sort();
+    if(sel) {
+      sel.innerHTML = '<option value="">Todos los asesores</option>' +
+        asesores.map(a => `<option value="${a}" ${a===valActual?'selected':''}>${a}</option>`).join('');
+    }
+  }
+
+  // ── Función principal: cargar + renderizar ──
+  window.cargarPanelCotizador = async function(forzar) {
+    if(_cargando) return;
+    if(!forzar && _cotizaciones.length > 0) { renderPanelCotizador(); return; }
+
+    _cargando = true;
+    const tbody = document.getElementById('tblCotBody');
+    if(tbody) tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;padding:28px;color:var(--text-dim)">⏳ Cargando desde Google Sheets…</td></tr>';
+
+    _cotizaciones = await fetchCotizaciones();
+    _cargando = false;
+
+    poblarFiltroAsesor();
+    renderPanelCotizador();
+  };
+
+  // Eventos de filtros
+  document.addEventListener('DOMContentLoaded', function() {
+    ['cotFiltroAsesor','cotFiltroEstado','cotFiltroPestana'].forEach(id => {
+      const el = document.getElementById(id);
+      if(el) el.addEventListener('change', renderPanelCotizador);
+    });
+    const btnRef = document.getElementById('cotBtnRefresh');
+    if(btnRef) btnRef.addEventListener('click', () => cargarPanelCotizador(true));
+  });
+
 })();
 </script>
 

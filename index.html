@@ -944,8 +944,51 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
 
 <script>
 const LS = { v:'ps_advisors', r:'ps_records', m:'ps_metas', s:'ps_settings', t:'sd2_theme', url:'ps_sheeturl', dias:'ps_diashabiles' };
-function load(k,d){ try{ const x=localStorage.getItem(k); return x?JSON.parse(x):d; }catch(e){ return d; } }
-function save(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); return true; }catch(e){ console.error('No se pudo guardar '+k,e); if(typeof notify==='function') notify('⚠️ Almacenamiento lleno o bloqueado: exporta una copia de seguridad.'); return false; } }
+
+// ── Persistencia robusta: localStorage + cookie de 365 días para claves críticas ──
+const COOKIE_KEYS = ['ps_sheeturl','ps_sheettoken']; // estas nunca se pierden
+function setCookie(k,v,days=365){
+  const d=new Date(); d.setTime(d.getTime()+(days*24*60*60*1000));
+  document.cookie=encodeURIComponent(k)+'='+encodeURIComponent(v)+';expires='+d.toUTCString()+';path=/;SameSite=Lax';
+}
+function getCookie(k){
+  const kk=encodeURIComponent(k)+'=';
+  for(const c of document.cookie.split(';')){
+    const t=c.trim();
+    if(t.startsWith(kk)) return decodeURIComponent(t.slice(kk.length));
+  }
+  return null;
+}
+function load(k,d){
+  try{
+    const x=localStorage.getItem(k);
+    if(x) return JSON.parse(x);
+    // Fallback: si no está en localStorage, buscar en cookie (solo strings crudas para claves críticas)
+    if(COOKIE_KEYS.includes(k)){
+      const cv=getCookie(k);
+      if(cv){
+        // Restaurar en localStorage también
+        try{ localStorage.setItem(k,JSON.stringify(cv)); }catch(e){}
+        return cv;
+      }
+    }
+    return d;
+  }catch(e){ return d; }
+}
+function save(k,v){
+  try{
+    localStorage.setItem(k, JSON.stringify(v));
+    // Para claves críticas, guardar también en cookie
+    if(COOKIE_KEYS.includes(k)){
+      setCookie(k, typeof v==='string' ? v : JSON.stringify(v));
+    }
+    return true;
+  }catch(e){
+    console.error('No se pudo guardar '+k,e);
+    if(typeof notify==='function') notify('⚠️ Almacenamiento lleno o bloqueado: exporta una copia de seguridad.');
+    return false;
+  }
+}
 const TZ_PANEL='America/Santiago'; function nowTz(){ return new Date(new Date().toLocaleString('en-US',{timeZone:TZ_PANEL})); } function localISODate(d){ d=d||nowTz(); const x=new Date(d); return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0'); }
 function localPeriod(d){ return localISODate(d||nowTz()).slice(0,7); }
 function validISODate(s){ return /^\d{4}-\d{2}-\d{2}$/.test(String(s||'')) && !isNaN(new Date(s+'T12:00:00').getTime()); }

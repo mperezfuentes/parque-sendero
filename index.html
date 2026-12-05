@@ -758,6 +758,7 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
       <h3 style="margin-bottom:12px">📊 Resumen por Asesor</h3>
       <div id="cotResumenAsesores" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px"></div>
     </div>
+    </div><!-- /cotPanelBody -->
 
   </div><!-- /dmtPanelCotizador -->
 
@@ -2441,26 +2442,57 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
 </script>
 
 <script id="nx-cotizador-panel">
-// ═══════════════════════════════════════════════════════════
-// PANEL COTIZADOR — lee Cotizaciones_Respaldo desde el GAS
-// ═══════════════════════════════════════════════════════════
+// PANEL COTIZADOR — cotización vs contrato (folio) desde GAS
 (function(){
   'use strict';
-
-  let _cotizaciones = [];    // cache local
-  let _cargando     = false;
+  let _cotizaciones = [];
+  let _cargando = false;
+  const COT_PIN_KEY = 'nexus_cot_team_ok_v1';
 
   const fUf  = v => Number(v||0).toFixed(2) + ' UF';
   const fClp = v => '$' + Math.round(Number(v||0)).toLocaleString('es-CL');
 
-  // ── Cargar cotizaciones desde el GAS ──
+  function isCotUnlocked(){
+    try { return localStorage.getItem(COT_PIN_KEY) === '1'; } catch(e){ return false; }
+  }
+  function setCotUnlocked(on){
+    try { if(on) localStorage.setItem(COT_PIN_KEY,'1'); else localStorage.removeItem(COT_PIN_KEY); } catch(e){}
+  }
+  function applyCotGateUI(){
+    const gate = document.getElementById('cotTeamGate');
+    const body = document.getElementById('cotPanelBody');
+    const unlocked = isCotUnlocked();
+    if(gate) gate.style.display = unlocked ? 'none' : 'block';
+    if(body) body.style.display = unlocked ? 'block' : 'none';
+  }
+
+  async function validateMasterPin(pin){
+    if(typeof sheetUrl === 'undefined' || !sheetUrl) throw new Error('Conecta Google Sheet primero');
+    const url = sheetUrl + '?action=validateMasterPin&token=' + encodeURIComponent(typeof sheetToken!=='undefined'?sheetToken:'') + '&pin=' + encodeURIComponent(pin);
+    const ctrl = new AbortController();
+    setTimeout(()=>ctrl.abort(), 12000);
+    const r = await fetch(url, {method:'GET', mode:'cors', redirect:'follow', signal:ctrl.signal});
+    const t = await r.text();
+    const m = t.match(/\{[\s\S]*"ok"[\s\S]*\}/);
+    const d = m ? JSON.parse(m[0]) : JSON.parse(t);
+    return !!(d && d.ok);
+  }
+
   async function fetchCotizaciones() {
     if(typeof sheetUrl === 'undefined' || !sheetUrl) return [];
     try {
-      const url = sheetUrl
+      const desde = document.getElementById('cotFiltroDesde')?.value || '';
+      const hasta = document.getElementById('cotFiltroHasta')?.value || '';
+      const estado = document.getElementById('cotFiltroEstado')?.value || '';
+      const folio = (document.getElementById('cotFiltroFolio')?.value || '').trim().toUpperCase();
+      let url = sheetUrl
         + '?action=listCotizaciones'
         + '&token=' + encodeURIComponent(typeof sheetToken !== 'undefined' ? sheetToken : '')
-        + '&limit=200';
+        + '&limit=300';
+      if(desde) url += '&desde=' + encodeURIComponent(desde);
+      if(hasta) url += '&hasta=' + encodeURIComponent(hasta);
+      if(estado) url += '&estado=' + encodeURIComponent(estado);
+      if(folio) url += '&folio=' + encodeURIComponent(folio);
       const ctrl = new AbortController();
       setTimeout(() => ctrl.abort(), 20000);
       const r = await fetch(url, { method:'GET', mode:'cors', redirect:'follow', signal: ctrl.signal });
@@ -2474,59 +2506,69 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
     }
   }
 
-  // ── Renderizar KPIs ──
-  function renderKpisCot(lista) {
-    const total      = lista.length;
-    const contratos  = lista.filter(c => c.estado === 'contrato').length;
-    const cotSimples = total - contratos;
-    const ufTotal    = lista.reduce((s,c) => s + (Number(c.totalUf)||0), 0);
-    const ufContratos= lista.filter(c => c.estado === 'contrato').reduce((s,c) => s + (Number(c.totalUf)||0), 0);
-    const conversion = total > 0 ? Math.round(contratos / total * 100) : 0;
-
-    const hoy = new Date().toLocaleDateString('es-CL');
-    const hoyStr = new Date().toISOString().slice(0,10).split('-').reverse().join('-');
-    const cotHoy = lista.filter(c => {
-      const f = String(c.fechaHora || '');
-      return f.startsWith(hoyStr) || f.includes(hoy);
-    }).length;
-
-    function kpi(lbl, val, sub, accent) {
-      return `<div class="kpi" style="border-top:3px solid ${accent}">
-        <div class="lbl">${lbl}</div>
-        <div class="val" style="color:${accent}">${val}</div>
-        ${sub ? `<div class="sub">${sub}</div>` : ''}
-      </div>`;
-    }
-
-    document.getElementById('kpisCot').innerHTML =
-      kpi('Total Cotizaciones', total, cotHoy + ' hoy', 'var(--accent)') +
-      kpi('Cotizaciones Simples', cotSimples, fUf(ufTotal) + ' cotizados', 'var(--text-dim)') +
-      kpi('Contratos Efectivos', contratos, fUf(ufContratos) + ' cerrados', 'var(--green)') +
-      kpi('Conversión', conversion + '%', 'cot → contrato', conversion >= 50 ? 'var(--green)' : conversion >= 25 ? 'var(--yellow)' : 'var(--red)');
+  function normEstado(c){
+    let e = String(c.estado||'').trim().toLowerCase();
+    if(!e) e = c.folio ? 'contrato' : 'cotizacion';
+    return e;
   }
 
-  // ── Renderizar tabla ──
+  function parseFechaIso(c){
+    const f = String(c.fechaHora||'');
+    const m = f.match(/(\d{4})-(\d{2})-(\d{2})/) || f.match(/(\d{2})[\/\-](\d{2})[\/\-](\d{4})/);
+    if(!m) return '';
+    if(m[0].indexOf('-')===4 || /^\d{4}/.test(m[0])) return m[1]+'-'+m[2]+'-'+m[3];
+    return m[3]+'-'+m[2]+'-'+m[1];
+  }
+
+  function renderKpisCot(lista) {
+    const vivos = lista.filter(c => normEstado(c) !== 'anulada');
+    const total = vivos.length;
+    const contratos = vivos.filter(c => normEstado(c) === 'contrato' || !!c.folio).length;
+    const cotSimples = total - contratos;
+    const ufTotal = vivos.reduce((s,c)=>s+(Number(c.totalUf)||0),0);
+    const ufContratos = vivos.filter(c => normEstado(c)==='contrato' || c.folio).reduce((s,c)=>s+(Number(c.totalUf)||0),0);
+    const conversion = total > 0 ? Math.round(contratos / total * 100) : 0;
+    const hoy = new Date().toLocaleDateString('es-CL');
+    const hoyIso = new Date().toISOString().slice(0,10);
+    const cotHoy = vivos.filter(c => {
+      const f = String(c.fechaHora||'');
+      return f.includes(hoy) || parseFechaIso(c) === hoyIso;
+    }).length;
+    function kpi(lbl, val, sub, accent) {
+      return `<div class="kpi" style="border-top:3px solid ${accent}"><div class="lbl">${lbl}</div><div class="val" style="color:${accent}">${val}</div>${sub?`<div class="sub">${sub}</div>`:''}</div>`;
+    }
+    document.getElementById('kpisCot').innerHTML =
+      kpi('Total activas', total, cotHoy + ' hoy', 'var(--accent)') +
+      kpi('Cotiz. / Seguimiento', cotSimples, fUf(ufTotal - ufContratos) + ' abiertas', 'var(--text-dim)') +
+      kpi('Contratos (folio)', contratos, fUf(ufContratos) + ' cerrados', 'var(--green)') +
+      kpi('Conversión', conversion + '%', 'solo con folio cuenta venta', conversion >= 50 ? 'var(--green)' : conversion >= 25 ? 'var(--yellow)' : 'var(--red)');
+  }
+
+  function badgeEstado(est, folio){
+    if(est==='contrato' || folio) return '<span class="status-pill green">✅ Contrato'+(folio?(' · '+folio):'')+'</span>';
+    if(est==='seguimiento') return '<span class="status-pill yellow">⏳ Seguimiento</span>';
+    if(est==='anulada') return '<span class="status-pill" style="background:#e2e8f0;color:#64748b">Anulada</span>';
+    return '<span class="status-pill" style="background:var(--surface-2);color:var(--text-dim)">📋 Cotización</span>';
+  }
+
   function renderTablaCot(lista) {
     const tbody = document.getElementById('tblCotBody');
     document.getElementById('cotTblCount').textContent = lista.length + ' registros';
-
     if(!lista.length) {
-      tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--text-dim);padding:28px">Sin cotizaciones en el rango seleccionado.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--text-dim);padding:28px">Sin registros en el filtro actual.</td></tr>';
       return;
     }
-
     tbody.innerHTML = lista.map(c => {
-      const esContrato = c.estado === 'contrato';
-      const estadoBadge = esContrato
-        ? `<span class="status-pill green">✅ Contrato</span>`
-        : `<span class="status-pill" style="background:var(--surface-2);color:var(--text-dim)">📋 Cotización</span>`;
+      const est = normEstado(c);
+      const esContrato = est === 'contrato' || !!c.folio;
       const folioCell = esContrato
         ? `<strong style="color:var(--green)">${c.folio || '—'}</strong>`
         : `<span style="color:var(--text-dim)">—</span>`;
-      const bgRow = esContrato ? 'background:color-mix(in srgb,var(--green-bg) 60%,var(--surface))' : '';
-
+      const bgRow = esContrato ? 'background:color-mix(in srgb,var(--green-bg) 60%,var(--surface))'
+        : est==='seguimiento' ? 'background:color-mix(in srgb,var(--yellow-bg) 50%,var(--surface))'
+        : est==='anulada' ? 'opacity:.65' : '';
       return `<tr style="${bgRow}">
-        <td>${estadoBadge}</td>
+        <td>${badgeEstado(est, c.folio)}</td>
         <td>${folioCell}</td>
         <td style="font-size:11px">${c.fechaHora || '—'}</td>
         <td><strong>${c.asesor || '—'}</strong></td>
@@ -2541,20 +2583,19 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
     }).join('');
   }
 
-  // ── Renderizar resumen por asesor ──
   function renderResumenAsesores(lista) {
+    const vivos = lista.filter(c => normEstado(c) !== 'anulada');
     const porAsesor = {};
-    lista.forEach(c => {
+    vivos.forEach(c => {
       const a = c.asesor || '—';
       if(!porAsesor[a]) porAsesor[a] = { total:0, contratos:0, uf:0, ufCto:0 };
       porAsesor[a].total++;
       porAsesor[a].uf += Number(c.totalUf)||0;
-      if(c.estado === 'contrato') {
+      if(normEstado(c)==='contrato' || c.folio) {
         porAsesor[a].contratos++;
         porAsesor[a].ufCto += Number(c.totalUf)||0;
       }
     });
-
     const html = Object.entries(porAsesor)
       .sort((a,b) => b[1].contratos - a[1].contratos)
       .map(([nombre, d]) => {
@@ -2564,8 +2605,8 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
           <div class="lbl">👤 ${nombre}</div>
           <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-top:4px">
             <div>
-              <div style="font-size:11px;color:var(--text-dim)">Cotizaciones: <strong style="color:var(--text)">${d.total}</strong></div>
-              <div style="font-size:11px;color:var(--text-dim)">Contratos: <strong style="color:var(--green)">${d.contratos}</strong></div>
+              <div style="font-size:11px;color:var(--text-dim)">Activas: <strong style="color:var(--text)">${d.total}</strong></div>
+              <div style="font-size:11px;color:var(--text-dim)">Contratos (folio): <strong style="color:var(--green)">${d.contratos}</strong></div>
               <div style="font-size:11px;color:var(--text-dim)">${fUf(d.ufCto)} cerrados</div>
             </div>
             <div style="font-size:22px;font-weight:800;color:${color}">${pct}%</div>
@@ -2573,64 +2614,85 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
           <div class="progress" style="margin-top:8px"><div class="progress-fill" style="width:${pct}%;background:${color}"></div></div>
         </div>`;
       }).join('');
-
     document.getElementById('cotResumenAsesores').innerHTML = html ||
       '<div style="color:var(--text-dim);font-size:13px">Sin datos.</div>';
   }
 
-  // ── Filtrar y renderizar todo ──
   function renderPanelCotizador() {
     const filtroAsesor  = document.getElementById('cotFiltroAsesor')?.value  || '';
     const filtroEstado  = document.getElementById('cotFiltroEstado')?.value  || '';
     const filtroPestana = document.getElementById('cotFiltroPestana')?.value || '';
-
+    const desde = document.getElementById('cotFiltroDesde')?.value || '';
+    const hasta = document.getElementById('cotFiltroHasta')?.value || '';
+    const folioQ = (document.getElementById('cotFiltroFolio')?.value || '').trim().toUpperCase();
     let lista = _cotizaciones.slice();
     if(filtroAsesor)  lista = lista.filter(c => c.asesor  === filtroAsesor);
-    if(filtroEstado)  lista = lista.filter(c => c.estado  === filtroEstado);
-    if(filtroPestana) lista = lista.filter(c => (c.pestaña||c['pestaña']||'') === filtroPestana);
-
+    if(filtroEstado)  lista = lista.filter(c => normEstado(c) === filtroEstado);
+    if(filtroPestana) lista = lista.filter(c => (c.pestaña||'') === filtroPestana);
+    if(folioQ) lista = lista.filter(c => String(c.folio||'').toUpperCase().includes(folioQ));
+    if(desde) lista = lista.filter(c => { const iso=parseFechaIso(c); return !iso || iso >= desde; });
+    if(hasta) lista = lista.filter(c => { const iso=parseFechaIso(c); return !iso || iso <= hasta; });
     renderKpisCot(lista);
     renderTablaCot(lista);
     renderResumenAsesores(lista);
   }
 
-  // ── Poblar selector de asesores ──
   function poblarFiltroAsesor() {
-    const sel     = document.getElementById('cotFiltroAsesor');
+    const sel = document.getElementById('cotFiltroAsesor');
     const valActual = sel?.value || '';
-    const asesores  = [...new Set(_cotizaciones.map(c => c.asesor).filter(Boolean))].sort();
+    const asesores = [...new Set(_cotizaciones.map(c => c.asesor).filter(Boolean))].sort();
     if(sel) {
       sel.innerHTML = '<option value="">Todos los asesores</option>' +
         asesores.map(a => `<option value="${a}" ${a===valActual?'selected':''}>${a}</option>`).join('');
     }
   }
 
-  // ── Función principal: cargar + renderizar ──
   window.cargarPanelCotizador = async function(forzar) {
+    applyCotGateUI();
+    if(!isCotUnlocked()) return;
     if(_cargando) return;
     if(!forzar && _cotizaciones.length > 0) { renderPanelCotizador(); return; }
-
     _cargando = true;
     const tbody = document.getElementById('tblCotBody');
     if(tbody) tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;padding:28px;color:var(--text-dim)">⏳ Cargando desde Google Sheets…</td></tr>';
-
     _cotizaciones = await fetchCotizaciones();
     _cargando = false;
-
     poblarFiltroAsesor();
     renderPanelCotizador();
   };
 
-  // Eventos de filtros
   document.addEventListener('DOMContentLoaded', function() {
-    ['cotFiltroAsesor','cotFiltroEstado','cotFiltroPestana'].forEach(id => {
+    applyCotGateUI();
+    ['cotFiltroAsesor','cotFiltroEstado','cotFiltroPestana','cotFiltroDesde','cotFiltroHasta'].forEach(id => {
       const el = document.getElementById(id);
       if(el) el.addEventListener('change', renderPanelCotizador);
     });
+    const folioEl = document.getElementById('cotFiltroFolio');
+    if(folioEl) folioEl.addEventListener('input', () => { clearTimeout(window._cotFolioT); window._cotFolioT=setTimeout(renderPanelCotizador, 250); });
     const btnRef = document.getElementById('cotBtnRefresh');
     if(btnRef) btnRef.addEventListener('click', () => cargarPanelCotizador(true));
+    const btnUnlock = document.getElementById('cotBtnUnlock');
+    if(btnUnlock) btnUnlock.addEventListener('click', async () => {
+      const pin = (document.getElementById('cotMasterPin')?.value || '').trim();
+      const msg = document.getElementById('cotGateMsg');
+      if(!pin){ if(msg) msg.textContent='Ingresa la clave_master'; return; }
+      try {
+        if(msg) msg.textContent='Validando…';
+        const ok = await validateMasterPin(pin);
+        if(!ok){ if(msg) msg.textContent='PIN incorrecto'; return; }
+        setCotUnlocked(true);
+        applyCotGateUI();
+        await cargarPanelCotizador(true);
+      } catch(e) {
+        if(msg) msg.textContent = e.message || 'Error de validación';
+      }
+    });
+    const btnLock = document.getElementById('cotBtnLock');
+    if(btnLock) btnLock.addEventListener('click', () => {
+      setCotUnlocked(false);
+      applyCotGateUI();
+    });
   });
-
 })();
 </script>
 

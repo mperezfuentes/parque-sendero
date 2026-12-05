@@ -702,6 +702,17 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
   <!-- ===== PANEL COTIZADOR ===== -->
   <div id="dmtPanelCotizador" style="display:none">
 
+    <div id="cotTeamGate" class="card no-print" style="margin-bottom:14px">
+      <h3 style="margin-bottom:6px">🔐 Panel cotizaciones del equipo</h3>
+      <p class="help" style="margin-bottom:10px">Ingresa la <b>clave_master</b> (hoja Config_Cotizador) para ver las cotizaciones de la Sheet. También necesitas tener Google Sheet conectada (mismo token del cotizador).</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input type="password" id="cotMasterPin" placeholder="clave_master" style="max-width:220px;padding:8px 10px;border-radius:8px;border:1px solid var(--border)">
+        <button class="btn primary" type="button" id="cotBtnUnlock">Desbloquear y cargar</button>
+      </div>
+      <div class="help" id="cotGateMsg" style="margin-top:8px"></div>
+    </div>
+
+    <div id="cotPanelBody" style="display:none">
     <!-- KPIs rápidos cotizador -->
     <div class="kpis" id="kpisCot" style="margin-bottom:16px"></div>
 
@@ -709,9 +720,11 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
     <div class="filters no-print" style="margin-top:0;margin-bottom:14px">
       <select id="cotFiltroAsesor"><option value="">Todos los asesores</option></select>
       <select id="cotFiltroEstado">
-        <option value="">Todos</option>
-        <option value="cotizacion">Solo cotizaciones</option>
-        <option value="contrato">Solo contratos</option>
+        <option value="">Todos los estados</option>
+        <option value="cotizacion">Cotizaciones</option>
+        <option value="seguimiento">Seguimiento</option>
+        <option value="contrato">Contratos</option>
+        <option value="anulada">Anuladas</option>
       </select>
       <select id="cotFiltroPestana">
         <option value="">Todos los productos</option>
@@ -720,8 +733,13 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
         <option value="Cremación">Cremación</option>
         <option value="Comparativa">Comparativa</option>
       </select>
+      <input type="date" id="cotFiltroDesde" title="Desde">
+      <input type="date" id="cotFiltroHasta" title="Hasta">
+      <input type="text" id="cotFiltroFolio" placeholder="Folio" style="min-width:100px;text-transform:uppercase">
       <button class="btn ghost" id="cotBtnRefresh" type="button">🔄 Actualizar</button>
+      <button class="btn ghost" id="cotBtnLock" type="button">🔒</button>
     </div>
+    <div id="cotLoadStatus" class="help" style="margin:-6px 0 12px"></div>
 
     <!-- Tabla principal cotizaciones/contratos -->
     <div class="table-card" style="margin-bottom:14px">
@@ -2479,7 +2497,9 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
   }
 
   async function fetchCotizaciones() {
-    if(typeof sheetUrl === 'undefined' || !sheetUrl) return [];
+    if(typeof sheetUrl === 'undefined' || !sheetUrl) {
+      return { ok:false, error:'Conecta Google Sheet en NEXUS (botón 🔗)', cotizaciones:[] };
+    }
     try {
       const desde = document.getElementById('cotFiltroDesde')?.value || '';
       const hasta = document.getElementById('cotFiltroHasta')?.value || '';
@@ -2499,10 +2519,13 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
       const t = await r.text();
       let d;
       try { const m = t.match(/\{[\s\S]*"ok"[\s\S]*\}/); d = m ? JSON.parse(m[0]) : JSON.parse(t); }
-      catch(e) { d = { ok: false }; }
-      return (d.ok && Array.isArray(d.cotizaciones)) ? d.cotizaciones : [];
+      catch(e) { d = { ok: false, error: 'Respuesta no JSON del GS' }; }
+      if(!d || d.ok !== true) {
+        return { ok:false, error: (d && d.error) || 'Token o listCotizaciones falló', cotizaciones:[] };
+      }
+      return { ok:true, cotizaciones: Array.isArray(d.cotizaciones) ? d.cotizaciones : [], total: d.total };
     } catch(e) {
-      return [];
+      return { ok:false, error: e.name === 'AbortError' ? 'Tiempo agotado' : (e.message || 'Error de red'), cotizaciones:[] };
     }
   }
 
@@ -2649,50 +2672,93 @@ window.addEventListener('online', ()=>{ if(sheetUrl) syncFromSheet(false); });
 
   window.cargarPanelCotizador = async function(forzar) {
     applyCotGateUI();
-    if(!isCotUnlocked()) return;
+    if(!isCotUnlocked()) {
+      const st = document.getElementById('cotLoadStatus');
+      if(st) st.textContent = 'Desbloquea el panel con clave_master para cargar datos.';
+      return;
+    }
     if(_cargando) return;
     if(!forzar && _cotizaciones.length > 0) { renderPanelCotizador(); return; }
     _cargando = true;
+    const btn = document.getElementById('cotBtnRefresh');
+    const st = document.getElementById('cotLoadStatus');
+    if(btn) { btn.disabled = true; btn.textContent = '⏳…'; }
+    if(st) st.textContent = 'Consultando Sheet…';
     const tbody = document.getElementById('tblCotBody');
     if(tbody) tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;padding:28px;color:var(--text-dim)">⏳ Cargando desde Google Sheets…</td></tr>';
-    _cotizaciones = await fetchCotizaciones();
+    const res = await fetchCotizaciones();
     _cargando = false;
+    if(btn) { btn.disabled = false; btn.textContent = '🔄 Actualizar'; }
+    if(!res.ok) {
+      _cotizaciones = [];
+      if(st) st.textContent = '❌ ' + (res.error || 'No se pudo cargar');
+      if(tbody) tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;padding:28px;color:var(--red)">❌ ' + (res.error || 'Error') + '</td></tr>';
+      poblarFiltroAsesor();
+      renderPanelCotizador();
+      return;
+    }
+    _cotizaciones = res.cotizaciones || [];
+    if(st) st.textContent = _cotizaciones.length
+      ? ('✅ ' + _cotizaciones.length + ' registro(s) desde la Sheet')
+      : 'Sheet respondió OK pero sin filas en Cotizaciones_Respaldo (o filtros vacíos).';
     poblarFiltroAsesor();
     renderPanelCotizador();
   };
 
-  document.addEventListener('DOMContentLoaded', function() {
+  function wireCotPanelEvents() {
     applyCotGateUI();
     ['cotFiltroAsesor','cotFiltroEstado','cotFiltroPestana','cotFiltroDesde','cotFiltroHasta'].forEach(id => {
       const el = document.getElementById(id);
-      if(el) el.addEventListener('change', renderPanelCotizador);
+      if(el && !el._cotWired) { el.addEventListener('change', renderPanelCotizador); el._cotWired = true; }
     });
     const folioEl = document.getElementById('cotFiltroFolio');
-    if(folioEl) folioEl.addEventListener('input', () => { clearTimeout(window._cotFolioT); window._cotFolioT=setTimeout(renderPanelCotizador, 250); });
+    if(folioEl && !folioEl._cotWired) {
+      folioEl.addEventListener('input', () => { clearTimeout(window._cotFolioT); window._cotFolioT=setTimeout(renderPanelCotizador, 250); });
+      folioEl._cotWired = true;
+    }
     const btnRef = document.getElementById('cotBtnRefresh');
-    if(btnRef) btnRef.addEventListener('click', () => cargarPanelCotizador(true));
+    if(btnRef && !btnRef._cotWired) {
+      btnRef.addEventListener('click', () => cargarPanelCotizador(true));
+      btnRef._cotWired = true;
+    }
     const btnUnlock = document.getElementById('cotBtnUnlock');
-    if(btnUnlock) btnUnlock.addEventListener('click', async () => {
-      const pin = (document.getElementById('cotMasterPin')?.value || '').trim();
-      const msg = document.getElementById('cotGateMsg');
-      if(!pin){ if(msg) msg.textContent='Ingresa la clave_master'; return; }
-      try {
-        if(msg) msg.textContent='Validando…';
-        const ok = await validateMasterPin(pin);
-        if(!ok){ if(msg) msg.textContent='PIN incorrecto'; return; }
-        setCotUnlocked(true);
-        applyCotGateUI();
-        await cargarPanelCotizador(true);
-      } catch(e) {
-        if(msg) msg.textContent = e.message || 'Error de validación';
-      }
-    });
+    if(btnUnlock && !btnUnlock._cotWired) {
+      btnUnlock.addEventListener('click', async () => {
+        const pin = (document.getElementById('cotMasterPin')?.value || '').trim();
+        const msg = document.getElementById('cotGateMsg');
+        if(!pin){ if(msg) msg.textContent='Ingresa la clave_master'; return; }
+        try {
+          if(msg) msg.textContent='Validando…';
+          if(typeof sheetUrl === 'undefined' || !sheetUrl) {
+            if(msg) msg.textContent = 'Conecta primero Google Sheet (🔗) en NEXUS';
+            return;
+          }
+          const ok = await validateMasterPin(pin);
+          if(!ok){ if(msg) msg.textContent='PIN incorrecto'; return; }
+          setCotUnlocked(true);
+          applyCotGateUI();
+          if(msg) msg.textContent='OK — cargando…';
+          await cargarPanelCotizador(true);
+        } catch(e) {
+          if(msg) msg.textContent = e.message || 'Error de validación';
+        }
+      });
+      btnUnlock._cotWired = true;
+    }
     const btnLock = document.getElementById('cotBtnLock');
-    if(btnLock) btnLock.addEventListener('click', () => {
-      setCotUnlocked(false);
-      applyCotGateUI();
-    });
-  });
+    if(btnLock && !btnLock._cotWired) {
+      btnLock.addEventListener('click', () => {
+        setCotUnlocked(false);
+        applyCotGateUI();
+      });
+      btnLock._cotWired = true;
+    }
+  }
+  if(document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', wireCotPanelEvents);
+  } else {
+    wireCotPanelEvents();
+  }
 })();
 </script>
 

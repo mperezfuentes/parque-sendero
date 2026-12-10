@@ -910,7 +910,7 @@ document.body.classList.add('nx-lock');const record=document.getElementById('nxR
   <div class="field"><label>Tipo de archivo</label>
     <select id="impType"><option value="daily">Registros diarios (formulario de Google)</option><option value="metas">Metas mensuales (segunda pestaña)</option></select>
   </div>
-  <p class="help">En Google Sheets: Archivo → Descargar → CSV, y sube el archivo. No necesitas que las columnas coincidan exacto: el sistema reconoce encabezados como <code>Fecha, Vendedor, Ingresa Zona, Clientes Visitados, Monto Venta Total, Clientes Nuevos, Clientes Compra Efectiva, Venta Facturada, Devolución, Quiebre de Stock, Observaciones</code> (registros diarios) o <code>Vendedor, Mes_Año, Meta_Venta</code> (metas). Si el vendedor no existe, se crea automáticamente.</p>
+  <p class="help">En Google Sheets: Archivo → Descargar → CSV, y sube el archivo. No necesitas que las columnas coincidan exacto: el sistema reconoce encabezados como <code>Fecha, Vendedor, Zona, Clientes Visitados, Monto Venta Total, Clientes Nuevos, Clientes Compra Efectiva, Venta Facturada / Cursado, Devolución / Caídas, Observaciones</code> (registros diarios) o <code>Vendedor, Mes_Año, Meta_Venta</code> (metas). Si el vendedor no existe, se crea automáticamente.</p>
   <input type="file" id="fileCsv" accept=".csv">
   <div class="modal-actions"><button class="btn ghost" data-close>Cerrar</button></div>
 </div></div>
